@@ -27,6 +27,10 @@ nonisolated func mobileDisplay(_ url: String) -> MobileDisplayUrl {
   displayUrl(url: url)
 }
 
+public nonisolated func mobileAppIcon(_ url: String) -> String? {
+  sharedAppIcon(url: url)
+}
+
 nonisolated func mobileRulesPrefix() -> String {
   contentRulesPrefix()
 }
