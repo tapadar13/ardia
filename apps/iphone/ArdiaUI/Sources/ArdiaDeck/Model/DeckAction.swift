@@ -16,4 +16,8 @@ nonisolated public enum DeckAction: Hashable, Sendable {
   case removeFromGroups(tabIDs: [String])
   case ungroup(id: String)
   case tidy(tabIDs: [String])
+
+  public var movesPerson: Bool {
+    if case .setGroupCollapsed = self { false } else { true }
+  }
 }

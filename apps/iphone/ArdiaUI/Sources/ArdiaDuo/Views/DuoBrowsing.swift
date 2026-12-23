@@ -77,10 +77,10 @@ struct DuoBrowsing: View {
       if let peek = session.peek, peek.sourceID != id { session.closePeek() }
     }
     .onChange(of: model.shell.search != nil) { _, searching in
-      if searching { show(false) }
+      if searching { show(false, by: .app) }
     }
-    .onChange(of: layout.fold == nil) { _, _ in show(false) }
-    .onChange(of: model.pageReveals) { _, _ in show(false) }
+    .onChange(of: layout.fold == nil) { _, _ in show(false, by: .app) }
+    .onChange(of: model.pageReveals) { _, _ in show(false, by: .app) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { session.sceneDidEnterBackground() }
     }
@@ -148,15 +148,15 @@ struct DuoBrowsing: View {
 
   private func arrive() {
     guard entry == .deck else { return }
-    if layout.fold == nil { show(true) }
+    if layout.fold == nil { show(true, by: .app) }
     if DuoSidebarState.handsDeckBack(surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: true))
+      model.send(.closeDeck(selectedHasPage: true), by: .app)
     }
   }
 
-  private func show(_ shown: Bool) {
+  private func show(_ shown: Bool, by mover: Mover = .person) {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: false))
+      model.send(.closeDeck(selectedHasPage: false), by: mover)
     }
     withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
   }

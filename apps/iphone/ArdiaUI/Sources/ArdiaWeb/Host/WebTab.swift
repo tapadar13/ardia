@@ -148,6 +148,7 @@ public final class WebTab: NSObject {
 
   public func load(_ url: URL) {
     guard NavigationPolicy.isWebPage(url) else { return }
+    session?.model?.personActed()
     state.failure = nil
     pendingTransition = .typed
     restoring?.cancel()
@@ -215,11 +216,13 @@ public final class WebTab: NSObject {
   }
 
   public func goBack() {
+    session?.model?.personActed()
     state.failure = nil
     webView?.goBack()
   }
 
   public func goForward() {
+    session?.model?.personActed()
     state.failure = nil
     webView?.goForward()
   }
@@ -841,6 +844,10 @@ extension WebTab: WKNavigationDelegate {
     if isMainFrame, pendingTransition != .typed || navigationAction.navigationType != .other {
       pendingTransition = Self.transition(for: navigationAction.navigationType, previous: pendingTransition)
     }
+    let followed: Set<WKNavigationType> = [.linkActivated, .formSubmitted, .backForward]
+    if isMainFrame, state.isLive, pendingTransition != .restored, followed.contains(navigationAction.navigationType) {
+      session?.model?.personActed()
+    }
     let request = NavigationRequest(
       url: navigationAction.request.url,
       isMainFrame: isMainFrame,
@@ -1051,7 +1058,7 @@ extension WebTab: WKUIDelegate {
 
   public func webViewDidClose(_ webView: WKWebView) {
     guard webView === self.webView else { return }
-    session?.closeRequested(self)
+    session?.closeRequested(self, by: .app)
   }
 
   public func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {

@@ -64,7 +64,7 @@ public struct DeckRoot: View {
     } else {
       controller.deck.enter(focusing: app.tabs.selectedId)
     }
-    app.isIncognito = controller.deck.side.isIncognito
+    app.setIncognito(controller.deck.side.isIncognito, by: .app)
   }
 
   private func configure(_ geometry: DeckGeometry) {

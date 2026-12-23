@@ -302,7 +302,10 @@ struct SearchStage: View {
   private var fieldControls: SearchFieldControls {
     SearchFieldControls(
       field: SearchFieldActions(
-        change: { text, edit in query.update(text, isDeletion: edit == .deleted, isPaste: edit == .pasted) },
+        change: { text, edit in
+          model.personActed()
+          query.update(text, isDeletion: edit == .deleted, isPaste: edit == .pasted)
+        },
         submit: { apply(query.commitTyped()) },
         escape: { close(fromDrag: false) },
         arrow: { up in query.moveHighlight(up: up, rowsBelowField: commandBar) },
@@ -320,6 +323,7 @@ struct SearchStage: View {
         }
       ),
       clear: {
+        model.personActed()
         query.update("", isDeletion: true)
         wantsFocus = true
       },
@@ -494,6 +498,7 @@ struct SearchStage: View {
         model.send(.presentCover(.browseForMe))
       }
     case .fillField(let url):
+      model.personActed()
       query.update(url)
       wantsFocus = true
     case .refused:

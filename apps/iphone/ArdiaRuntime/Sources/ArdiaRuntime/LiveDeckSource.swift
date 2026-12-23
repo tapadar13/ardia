@@ -196,6 +196,7 @@ public final class LiveDeckSource: DeckSource {
   @discardableResult
   public func perform(_ action: DeckAction) -> Bool {
     guard let model else { return false }
+    if action.movesPerson { model.personActed() }
     switch action {
     case .select(let id):
       guard model.tabs.tabs.contains(where: { $0.id == id }) else { return false }
@@ -318,13 +319,18 @@ public final class LiveDeckSource: DeckSource {
     return closed.filter { !$0.isPrivate }.map { Self.tab($0, host: hosts[$0.url] ?? Self.host(of: $0.url)) }
   }
 
-  public func restoreClosed(id: String) -> Bool {
-    guard (try? runtime.client?.tabs.fetchArchivedWaiting(id: id)) != nil else { return false }
-    return finish(run(.restoreArchived(id: id, selecting: true)))
+  public func fetchClosed(id: String) async -> Bool {
+    (try? await runtime.client?.tabs.fetchArchived(id: id)) == true
+  }
+
+  public func restoreClosed(id: String, selecting: Bool) -> Bool {
+    let change = try? runtime.applyMobile(.restoreArchived(id: id, selecting: selecting), nowMs: wallClockMs())
+    return finish(change?.reopenedIds.contains(id) == true)
   }
 
   @discardableResult
   public func reopenClosed(ids: [String], selecting: String?) -> Bool {
+    model?.personActed()
     var changed = false
     let now = wallClockMs()
     for id in ids {
@@ -341,6 +347,7 @@ public final class LiveDeckSource: DeckSource {
   }
 
   public func closeDuplicates() -> [String] {
+    model?.personActed()
     let now = wallClockMs()
     let inUse = Array(tabsInUse())
     guard let change = try? runtime.changeTabs({ try $0.tabs.closeDuplicateTabs(inUse: inUse, nowMs: now) }) else { return [] }

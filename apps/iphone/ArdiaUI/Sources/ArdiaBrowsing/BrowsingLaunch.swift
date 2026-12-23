@@ -38,8 +38,8 @@ nonisolated public struct BrowsingLaunch: Hashable, Sendable {
         if case .resync = event { break }
       }
     }
-    model.openPage(validated)
-    if surface == .deck { model.send(.openDeck) }
+    model.openPage(validated, by: .app)
+    if surface == .deck { model.send(.openDeck, by: .app) }
   }
 
   static func value(after flag: String, in arguments: [String]) -> String? {

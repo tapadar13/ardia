@@ -88,7 +88,7 @@ struct DuoSidebar: View {
 
   private func resetIncognito() {
     chosenIncognito = nil
-    model.isIncognito = incognito
+    model.setIncognito(incognito, by: .app)
   }
 
   private struct PinsLoad: Hashable {

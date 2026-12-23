@@ -440,12 +440,12 @@ public final class WebSession {
     }
   }
 
-  func closeRequested(_ tab: WebTab) {
+  func closeRequested(_ tab: WebTab, by mover: Mover = .person) {
     if tab.isPeek {
       if peek?.tab === tab { closePeek() }
       return
     }
-    model?.closeTab(id: tab.id)
+    model?.closeTab(id: tab.id, by: mover)
   }
 
   func openExternal(_ url: URL) {

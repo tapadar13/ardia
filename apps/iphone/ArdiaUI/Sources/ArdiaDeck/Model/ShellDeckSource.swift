@@ -106,6 +106,7 @@ public final class ShellDeckSource: DeckSource {
 
   @discardableResult
   public func perform(_ action: DeckAction) -> Bool {
+    if action.movesPerson { model.personActed() }
     switch action {
     case .select(let id):
       guard model.tabs.tabs.contains(where: { $0.id == id }) else { return false }
@@ -297,6 +298,7 @@ public final class ShellDeckSource: DeckSource {
 
   @discardableResult
   public func reopenClosed(ids: [String], selecting: String?) -> Bool {
+    model.personActed()
     var reopened = 0
     for id in ids {
       guard let group = closedGroups.lastIndex(where: { $0.contains { $0.tab.id == id } }),
@@ -321,6 +323,7 @@ public final class ShellDeckSource: DeckSource {
   }
 
   public func closeDuplicates() -> [String] {
-    close(ids: duplicateTabIDs())
+    model.personActed()
+    return close(ids: duplicateTabIDs())
   }
 }

@@ -72,6 +72,7 @@ private struct SettingsStack: View {
         SettingsPageView(page: destination, services: services, path: $path, focus: $focus)
       }
     }
+    .onChange(of: path) { model.personActed() }
   }
 
   private var doneButton: some ToolbarContent {

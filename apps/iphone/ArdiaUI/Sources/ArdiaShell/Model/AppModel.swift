@@ -3,6 +3,10 @@ import Foundation
 import Observation
 import SwiftUI
 
+nonisolated public enum Mover: Sendable {
+  case person, app
+}
+
 @Observable
 public final class AppModel {
   public let core: any CoreServices
@@ -30,7 +34,11 @@ public final class AppModel {
   public var preferredDark: Bool?
   public var appIconPreviewName = "AppIconPreview-default"
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
-  public var isIncognito = false
+  public var isIncognito: Bool {
+    get { incognito }
+    set { setIncognito(newValue) }
+  }
+  private var incognito = false
   public private(set) var isSearchClosing = false
   public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
@@ -47,6 +55,7 @@ public final class AppModel {
   @ObservationIgnored private var hydrationPending = true
   @ObservationIgnored private var launchLinks: [ReceivedLink] = []
   @ObservationIgnored private var linkEpoch = 0
+  @ObservationIgnored private var personMoves = 0
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
@@ -54,7 +63,8 @@ public final class AppModel {
   @ObservationIgnored public var isSyncEnabled: () -> Bool = { false }
   @ObservationIgnored public var makeSettingsSearch: () -> (any SettingsSearching)? = { nil }
   @ObservationIgnored public var canSearchByVoice: () -> Bool = { true }
-  @ObservationIgnored public var restoreArchivedTab: (String) -> Bool = { _ in false }
+  @ObservationIgnored public var fetchArchivedTab: (String) async -> Bool = { _ in false }
+  @ObservationIgnored public var restoreArchivedTab: (_ tabID: String, _ selecting: Bool) -> Bool = { _, _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
   @ObservationIgnored public var moveTabToSpace: (_ tabID: String, _ spaceID: String) -> Bool = { _, _ in false }
 
@@ -101,6 +111,19 @@ public final class AppModel {
 
   public var selectedTab: CoreTab? { tabs.selected }
 
+  public func personActed() {
+    personMoves += 1
+  }
+
+  private func moved(by mover: Mover) {
+    if mover == .person { personActed() }
+  }
+
+  public func setIncognito(_ on: Bool, by mover: Mover = .person) {
+    if on != incognito { moved(by: mover) }
+    incognito = on
+  }
+
   public func present(_ route: SheetRoute, from source: PresentationSourceID) {
     presentationOrigin = PresentationOrigin(presentation: .sheet(route), source: source)
     send(.present(route))
@@ -120,16 +143,18 @@ public final class AppModel {
   }
 
   public func beginSearchClose() -> Int {
+    personActed()
     isSearchClosing = true
     return searchEpoch
   }
 
   public func finishSearchClose(_ epoch: Int) {
     guard isSearchClosing, epoch == searchEpoch else { return }
-    send(.closeSearch)
+    send(.closeSearch, by: .app)
   }
 
-  public func send(_ event: ShellEvent) {
+  public func send(_ event: ShellEvent, by mover: Mover = .person) {
+    moved(by: mover)
     let wasOnboarding = shell.isOnboarding
     var next = shell
     next.handle(event)
@@ -147,10 +172,10 @@ public final class AppModel {
   }
 
   @discardableResult
-  public func selectTab(id: String?) -> Bool {
+  public func selectTab(id: String?, by mover: Mover = .person) -> Bool {
     do {
       tabs = try core.apply(.select(id: id), nowMs: wallClockMs())
-      send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
+      send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true), by: mover)
       return true
     } catch {
       reportStorage(error)
@@ -158,20 +183,20 @@ public final class AppModel {
     }
   }
 
-  public func closeTab(id: String) {
+  public func closeTab(id: String, by mover: Mover = .person) {
     do {
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
-      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true))
+      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
     } catch {
       reportStorage(error)
     }
   }
 
   @discardableResult
-  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false) -> Bool {
+  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false, by mover: Mover = .person) -> Bool {
     do {
       tabs = try core.apply(.open(url: url.url, isPrivate: isPrivate, fromAnotherApp: url.fromAnotherApp), nowMs: wallClockMs())
-      send(.showSelectedTab(hasPage: true))
+      send(.showSelectedTab(hasPage: true), by: mover)
       return true
     } catch {
       reportStorage(error)
@@ -209,6 +234,7 @@ public final class AppModel {
         return .failure(.duplicate)
       }
       linkEpoch += 1
+      personActed()
       if received.origin == .defaultBrowser { openedAsDefaultBrowser = true }
       if shell.isOnboarding, !received.link.isInbox {
         heldLink = received
@@ -262,8 +288,8 @@ public final class AppModel {
       let received = now()
       ingestOutbox { [weak self] report in
         guard let self, report.applied > 0, !self.shell.isOnboarding, self.isStillCurrent(epoch: epoch, receivedAt: received) else { return }
-        self.send(.dismissAll)
-        self.send(.openDeck)
+        self.send(.dismissAll, by: .app)
+        self.send(.openDeck, by: .app)
       }
     }
   }
@@ -314,20 +340,40 @@ public final class AppModel {
         lastRefusal = .badParameter
         return
       }
-      isIncognito = open.isPrivate
-      send(.dismissAll)
-      selectTab(id: id)
+      show(open, by: .person)
       return
     }
     guard origin.actsForThePerson else {
       lastRefusal = .badParameter
       return
     }
-    guard restoreArchivedTab(id) else { return }
-    isIncognito = false
-    send(.dismissAll)
+    personActed()
+    let asked = personMoves
+    background.run(named: "ardia.restore") { [weak self, fetch = fetchArchivedTab] in
+      let fetched = await fetch(id)
+      self?.finishRestoring(id: id, fetched: fetched, asked: asked)
+    }
+  }
+
+  private func finishRestoring(id: String, fetched: Bool, asked: Int) {
+    let stillHere = asked == personMoves
     refreshTabs()
-    send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
+    if let open = tabs.tabs.first(where: { $0.id == id }) {
+      if stillHere { show(open, by: .app) }
+      return
+    }
+    guard fetched, restoreArchivedTab(id, stillHere) else { return }
+    guard stillHere else { return refreshTabs() }
+    setIncognito(false, by: .app)
+    send(.dismissAll, by: .app)
+    refreshTabs()
+    send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true), by: .app)
+  }
+
+  private func show(_ tab: CoreTab, by mover: Mover) {
+    setIncognito(tab.isPrivate, by: mover)
+    send(.dismissAll, by: mover)
+    selectTab(id: tab.id, by: mover)
   }
 
   public func ingestOutbox(then finished: @escaping (OutboxReport) -> Void = { _ in }) {
@@ -353,6 +399,7 @@ public final class AppModel {
     switch phase {
     case .background:
       linkEpoch += 1
+      personActed()
       checkpoint(named: "ardia.checkpoint")
     case .active where previous == .background:
       refreshTabs()
@@ -372,10 +419,10 @@ public final class AppModel {
 
   public func forgetSession() {
     tabs = core.tabsSnapshot()
-    isIncognito = false
+    setIncognito(false, by: .app)
     restoredSurface = nil
-    send(.dismissAll)
-    send(.showSelectedTab(hasPage: false))
+    send(.dismissAll, by: .app)
+    send(.showSelectedTab(hasPage: false), by: .app)
   }
 
   public func refreshTabs() {
@@ -387,7 +434,7 @@ public final class AppModel {
     let next = core.tabsSnapshot()
     guard next != tabs else { return }
     tabs = next
-    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true))
+    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true), by: .app)
   }
 
   public func listen() async {
@@ -434,8 +481,8 @@ public final class AppModel {
     restoredSurface = nil
     guard shell.surface == .start, shell.search == nil, !shell.isOnboarding else { return }
     switch wanted {
-    case .deck: send(.openDeck)
-    case .browsing: send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
+    case .deck: send(.openDeck, by: .app)
+    case .browsing: send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true), by: .app)
     case .start: break
     }
   }
@@ -450,24 +497,24 @@ public final class AppModel {
     restoredSurface = restoration.surface
     let hasPage = tabs.selected?.hasPage == true
     switch restoration.surface {
-    case .deck: send(.openDeck)
-    case .browsing, .start: send(.showSelectedTab(hasPage: hasPage))
+    case .deck: send(.openDeck, by: .app)
+    case .browsing, .start: send(.showSelectedTab(hasPage: hasPage), by: .app)
     }
-    if let sheet = restoration.sheet { send(.present(sheet)) }
+    if let sheet = restoration.sheet { send(.present(sheet), by: .app) }
   }
 
   public func apply(_ options: LaunchOptions) {
-    if options.onboarding { send(.beginOnboarding) }
+    if options.onboarding { send(.beginOnboarding, by: .app) }
     if let surface = options.surface {
       switch surface {
-      case .deck: send(.openDeck)
-      case .browsing: selectTab(id: tabs.tabs.first?.id)
-      case .start: selectTab(id: nil)
+      case .deck: send(.openDeck, by: .app)
+      case .browsing: selectTab(id: tabs.tabs.first?.id, by: .app)
+      case .start: selectTab(id: nil, by: .app)
       }
     }
-    if let sheet = options.sheet { send(.present(sheet)) }
-    if options.incognito { isIncognito = true }
-    if let search = options.search { send(.openSearch(SearchSession(anchor: search.anchor, query: search.query, incognito: isIncognito))) }
+    if let sheet = options.sheet { send(.present(sheet), by: .app) }
+    if options.incognito { setIncognito(true, by: .app) }
+    if let search = options.search { send(.openSearch(SearchSession(anchor: search.anchor, query: search.query, incognito: isIncognito)), by: .app) }
     if let toast = options.demoToast() {
       toasts.show(toast)
       if options.demo { toasts.hold() }
