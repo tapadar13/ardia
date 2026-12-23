@@ -1,0 +1,28 @@
+BEGIN { printf("READY\n"); }
+kprobe:filemap_fault /tid == $1/ {
+  $area = (struct vm_area_struct *)((struct vm_fault *)arg0)->vma; $file = (struct file *)$area->vm_file;
+  $inode = (struct inode *)$file->f_inode; $disk = (struct super_block *)$inode->i_sb;
+  @fault_dev = (uint64)$disk->s_dev; @fault_ino = (uint64)$inode->i_ino; @fault_at = nsecs;
+}
+kretprobe:filemap_fault /tid == $1 && @fault_at/ { if (nsecs - @fault_at > 200000) { printf("F %llu %llu %llu %llu\n", nsecs, nsecs - @fault_at, @fault_dev, @fault_ino); } @fault_at = 0; }
+kprobe:vfs_read /tid == $1/ {
+  $file = (struct file *)arg0;
+  $inode = (struct inode *)$file->f_inode; $disk = (struct super_block *)$inode->i_sb;
+  @read_dev = (uint64)$disk->s_dev; @read_ino = (uint64)$inode->i_ino; @read_at = nsecs;
+}
+kretprobe:vfs_read /tid == $1 && @read_at/ { if (nsecs - @read_at > 200000) { printf("R %llu %llu %llu %llu\n", nsecs, nsecs - @read_at, @read_dev, @read_ino); } @read_at = 0; }
+kprobe:do_swap_page /tid == $1/ { @swap_at = nsecs; }
+kretprobe:do_swap_page /tid == $1 && @swap_at/ { if (nsecs - @swap_at > 200000) { printf("S %llu %llu 0 0\n", nsecs, nsecs - @swap_at); } @swap_at = 0; }
+tracepoint:vmscan:mm_vmscan_memcg_reclaim_begin /tid == $1/ { @reclaim_at = nsecs; }
+tracepoint:vmscan:mm_vmscan_memcg_reclaim_end /tid == $1 && @reclaim_at/ { if (nsecs - @reclaim_at > 200000) { printf("M %llu %llu 0 0\n", nsecs, nsecs - @reclaim_at); } @reclaim_at = 0; }
+tracepoint:sched:sched_switch /args->prev_pid == $1/ { @off_at = nsecs; @off_state = args->prev_state; @stack = ustack(perf, 25); }
+tracepoint:sched:sched_switch /args->next_pid == $1 && @off_at/ {
+  $off = nsecs - @off_at;
+  if ((@off_state & 2) != 0) {
+    @owed = @owed + $off;
+    if (@owed > 50000000) { printf("W %llu %llu blocked%s\n", nsecs, $off, @stack); @owed = 0; }
+  } else if (@off_state != 0 && $off > 500000000) { printf("W %llu %llu other%s\n", nsecs, $off, @stack); }
+  @off_at = 0;
+}
+profile:hz:5 /tid == $1/ { printf("C %llu 0 running%s\n", nsecs, ustack(perf, 25)); }
+END { clear(@fault_at); clear(@fault_dev); clear(@fault_ino); clear(@read_at); clear(@read_dev); clear(@read_ino); clear(@swap_at); clear(@reclaim_at); clear(@off_at); clear(@off_state); clear(@owed); clear(@stack); }
