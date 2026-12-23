@@ -56,8 +56,9 @@ pub fn stop(tab: &TabId) {
     with_page(tab, |page| {
         page.delegate.ivars().first_load.disarm();
         if stops_by_refusing() {
+            trace(&page.web, || "Stop pressed".to_owned());
             unsafe { page.web.stopLoading() };
-            trace(&page.web, || "Stop pressed, stopLoading sent".to_owned());
+            trace(&page.web, || "stopLoading sent at the press".to_owned());
             if start_pending(&page.web) {
                 refuse_unstarted_load(&page.web);
             }

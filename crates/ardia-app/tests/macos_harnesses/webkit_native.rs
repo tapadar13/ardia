@@ -991,6 +991,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         url: &'a str,
         presses: u64,
         apart: u64,
+        delay: u64,
         slowly: bool,
     }
 
@@ -998,7 +999,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         tab: &'a TabId,
         server: &'a Server,
         home: String,
-        tally: std::collections::BTreeMap<String, [usize; 6]>,
+        tally: std::collections::BTreeMap<String, [usize; 8]>,
         slowest: Duration,
     }
 
@@ -1035,6 +1036,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                     self.server.pending.lock().is_ok_and(|p| p.is_some())
                 });
             }
+            if round.delay > 0 {
+                pump(Duration::from_millis(round.delay));
+            }
             for press in 0..round.presses {
                 if press > 0 && round.apart > 0 {
                     pump(Duration::from_millis(round.apart));
@@ -1044,6 +1048,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let pressed = began.elapsed();
             let ended = wait(3, || self.settled_on("/strict"));
             let took = began.elapsed().saturating_sub(pressed);
+            if ended {
+                pump(Duration::from_millis(250));
+            }
+            let came_back = ended && !self.settled_on("/strict");
             let trace = page::load_trace();
             let started = trace.iter().any(|line| line.contains(": started "));
             let passed = trace.iter().any(|line| line.contains("goes out=true"));
@@ -1058,21 +1066,30 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 row[3] += usize::from(started && !passed);
                 row[4] += usize::from(passed);
             }
-            if row[0] <= 2 || !ended {
+            row[7] += usize::from(came_back);
+            if row[0] <= 2 || !ended || came_back {
                 eprintln!(
                     "{} {case}, round {}: {took:?}, {state}\n    {}",
-                    if ended { "EXAMPLE" } else { "STUCK" },
+                    if came_back { "CAME BACK" } else if ended { "EXAMPLE" } else { "STUCK" },
                     row[0],
                     trace.join("\n    ")
                 );
+            }
+            if came_back {
+                self.go("/strict");
             }
             if !ended {
                 pump(Duration::from_secs(2));
                 let later = self.state();
                 page::stop(self.tab);
                 let helped = wait(1, || !services::page_loading(self.tab));
-                eprintln!("    2 s later: {later}; one more Stop helped={helped}");
+                if let Some(web) = page::web_of(self.tab) {
+                    page::refuse_unstarted_load(&web);
+                }
+                let refused = wait(1, || !services::page_loading(self.tab));
+                eprintln!("    2 s later: {later}; one more Stop helped={helped}, then a refused load helped={refused}");
                 row[5] += usize::from(helped);
+                row[6] += usize::from(refused);
                 let back = self.go("/strict");
                 eprintln!("    a new page loads afterwards={back}");
             }
@@ -1104,6 +1121,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
     fn early_stop_checks(base: &str, server: &Server, kind: &str, rounds: usize) -> i32 {
         page::stop_by_refusing(kind.contains("refused"));
+        page::refuse_when_asked(kind.contains("asked"));
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("early-stop-checks");
         let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
@@ -1123,18 +1141,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             tally: std::collections::BTreeMap::new(),
             slowest: Duration::ZERO,
         };
-        let stop = |case, url, presses, apart, slowly| StopRound {
+        let stop = |case, url, presses, apart, delay, slowly| StopRound {
             case,
             url,
             presses,
             apart,
+            delay,
             slowly,
         };
         let check = [
-            stop("A the check: other site, once", cross.as_str(), 1, 0, false),
-            stop("B the check: other site, twice", cross.as_str(), 2, 0, false),
-            stop("C the check: same site", same.as_str(), 1, 0, false),
-            stop("D the check: same-site redirect", redirected.as_str(), 1, 0, false),
+            stop("A the check: other site, once", cross.as_str(), 1, 0, 0, false),
+            stop("B the check: other site, twice", cross.as_str(), 2, 0, 0, false),
+            stop("C the check: same site", same.as_str(), 1, 0, 0, false),
+            stop("D the check: same-site redirect", redirected.as_str(), 1, 0, 0, false),
         ];
         for _ in 0..rounds {
             for round in &check {
@@ -1142,15 +1161,18 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
         }
         for round in [
-            stop("E other site, once, again and again", cross.as_str(), 1, 0, false),
-            stop("F other site, twice, again and again", cross.as_str(), 2, 0, false),
-            stop("G other site, second Stop 50 ms later", cross.as_str(), 2, 50, false),
+            stop("E other site, once, again and again", cross.as_str(), 1, 0, 0, false),
+            stop("F other site, twice, again and again", cross.as_str(), 2, 0, 0, false),
+            stop("G other site, second Stop 50 ms later", cross.as_str(), 2, 50, 0, false),
+            stop("K other site, Stop after 10 ms", cross.as_str(), 1, 0, 10, false),
+            stop("L other site, Stop after 30 ms", cross.as_str(), 1, 0, 30, false),
+            stop("M other site, Stop after 60 ms", cross.as_str(), 1, 0, 60, false),
         ] {
             for _ in 0..rounds {
                 checks.round(&round);
             }
         }
-        let fresh = stop("H other site, once, after a fresh page", cross.as_str(), 1, 0, false);
+        let fresh = stop("H other site, once, after a fresh page", cross.as_str(), 1, 0, 0, false);
         for _ in 0..rounds {
             checks.go("/strict");
             checks.round(&fresh);
@@ -1158,13 +1180,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         for _ in 0..rounds {
             checks.new_address(&cross);
         }
-        let gap = stop("J redirect to another site, in the gap", elsewhere.as_str(), 1, 0, true);
+        let gap = stop("J redirect to another site, in the gap", elsewhere.as_str(), 1, 0, 0, true);
         for _ in 0..rounds.div_ceil(6) {
             checks.round(&gap);
         }
-        for (case, [rounds, stuck, silent, unmatched, passed, helped]) in &checks.tally {
+        for (case, [rounds, stuck, silent, unmatched, passed, helped, refused, back]) in &checks.tally {
             eprintln!(
-                "TALLY {kind} {case}: {rounds} rounds, {stuck} stuck ({silent} never started, {unmatched} started but the Stop stayed, {passed} stopped after the start), one more Stop helped {helped}"
+                "TALLY {kind} {case}: {rounds} rounds, {stuck} stuck ({silent} never started, {unmatched} started but the Stop stayed, {passed} stopped after the start), one more Stop helped {helped}, a refused load helped {refused}; {back} came back"
             );
         }
         eprintln!("TALLY {kind} slowest good end: {:?}", checks.slowest);

@@ -21,7 +21,7 @@ for line in open(sys.argv[1]):
 cp "$exe" "$out/pending-stop-harness" && strip -S -x "$out/pending-stop-harness" && codesign --force --sign - "$out/pending-stop-harness" || { note "PACKAGE failed"; exit 1; }
 cp scripts/agent/pending-stop-package.sh "$out/run.sh"
 note "package $(($(wc -c < "$out/pending-stop-harness") >> 20)) MB"
-"$out/run.sh" --checks 60 --load || note "run.sh ended with $?"
+"$out/run.sh" --checks 10 --fresh 2 || note "run.sh ended with $?"
 grep -h -A26 -m2 "^EXAMPLE" "$out"/results-*/check-held-1.log | head -60
-grep -h -A22 "^STUCK [A-I]" "$out"/results-*/*.log | head -200
+grep -hE -A22 "^(STUCK [A-IK-M]|CAME BACK)" "$out"/results-*/*.log | head -200
 exit "$bad"

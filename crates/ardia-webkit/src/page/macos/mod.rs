@@ -52,7 +52,7 @@ pub(super) mod presentation {
     pub use super::paint::PaintMark;
     pub use super::{
         DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit, load_trace,
-        start_load_trace, stop_by_refusing, web_state, hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
+        refuse_unstarted_load, refuse_when_asked, start_load_trace, stop_by_refusing, web_state, hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
         set_host_zoom, show_unpainted, store_for, web_of,
     };
     #[cfg(any(test, feature = "test-hooks"))]
@@ -78,7 +78,10 @@ pub use configuration::*;
 use delegate::PageDelegate;
 pub use fullscreen::*;
 use gate::*;
-pub use gate::{load_trace, start_load_trace, stop_by_refusing, web_state};
+pub use gate::{
+    load_trace, refuse_unstarted_load, refuse_when_asked, start_load_trace, stop_by_refusing,
+    web_state,
+};
 pub use lifecycle::*;
 pub use navigation::*;
 pub use webview::*;

@@ -208,6 +208,14 @@ impl<T> EarlyStop<T> {
         self.held
     }
 
+    pub fn refuse(&mut self, ours: impl Fn(&T) -> bool) -> bool {
+        let refused = self.held && self.load.as_ref().is_some_and(ours);
+        if refused {
+            self.load = None;
+        }
+        refused
+    }
+
     pub fn started(&mut self, by_page: bool, ours: impl Fn(&T) -> bool) -> bool {
         let awaited = self.load.as_ref().is_some_and(ours);
         if !awaited && !by_page {

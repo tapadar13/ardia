@@ -160,6 +160,7 @@ type LoadTrace = Option<(std::time::Instant, Vec<String>)>;
 thread_local! {
     static LOAD_TRACE: RefCell<LoadTrace> = const { RefCell::new(None) };
     static STOPS_BY_REFUSING: Cell<bool> = const { Cell::new(false) };
+    static REFUSES_WHEN_ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn start_load_trace() {
@@ -178,6 +179,33 @@ pub fn load_trace() -> Vec<String> {
 
 pub fn stop_by_refusing(on: bool) {
     STOPS_BY_REFUSING.with(|refusing| refusing.set(on));
+}
+
+pub fn refuse_when_asked(on: bool) {
+    REFUSES_WHEN_ASKED.with(|refusing| refusing.set(on));
+}
+
+pub(super) fn navigation_of(action: &WKNavigationAction) -> *const WKNavigation {
+    unsafe {
+        if action.respondsToSelector(sel!(mainFrameNavigation)) {
+            msg_send![action, mainFrameNavigation]
+        } else if action.respondsToSelector(sel!(_mainFrameNavigation)) {
+            msg_send![action, _mainFrameNavigation]
+        } else {
+            std::ptr::null()
+        }
+    }
+}
+
+pub(super) fn held_stop_refuses(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    let asked = navigation_of(action);
+    REFUSES_WHEN_ASKED.with(Cell::get)
+        && !asked.is_null()
+        && delegate
+            .ivars()
+            .early_stop
+            .borrow_mut()
+            .refuse(|sent| std::ptr::eq(&**sent, asked))
 }
 
 pub(super) fn stops_by_refusing() -> bool {
@@ -212,7 +240,7 @@ pub(super) fn start_pending(web: &WKWebView) -> bool {
     unsafe { web.isLoading() && web.estimatedProgress() <= PROGRESS_BEFORE_START }
 }
 
-pub(super) fn refuse_unstarted_load(web: &WKWebView) {
+pub fn refuse_unstarted_load(web: &WKWebView) {
     let shown = Some(committed_url(web)).filter(|url| !url.is_empty());
     let shown = NSString::from_str(shown.as_deref().unwrap_or("about:blank"));
     let Some(url) = NSURL::URLWithString(&shown) else {

@@ -177,6 +177,18 @@ pub(super) fn decide_navigation(
         trace(web, || "refused the marked load".to_owned());
         return;
     }
+    if held_stop_refuses(delegate, action) {
+        if let Some(url) = main_frame_url(action) {
+            sent_by_browser(delegate, &url);
+        }
+        trace(web, || format!("asked about the stopped load {:p}, saying no", navigation_of(action)));
+        handler.call((
+            WKNavigationActionPolicy::Cancel,
+            NonNull::from(preferences),
+        ));
+        trace(web, || "said no".to_owned());
+        return;
+    }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
@@ -193,7 +205,13 @@ pub(super) fn decide_navigation(
         return;
     }
     let policy = delegate.policy_for(web, action, preferences);
-    trace(web, || format!("asked about {:?}: {policy:?}", main_frame_url(action)));
+    trace(web, || {
+        format!(
+            "asked about {:?} {:p}: {policy:?}",
+            main_frame_url(action),
+            navigation_of(action)
+        )
+    });
     let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
     else {
         handler.call((policy, NonNull::from(preferences)));
