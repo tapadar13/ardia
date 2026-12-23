@@ -235,11 +235,35 @@ pub fn lost_for_good(
                     && !before.tabs.contains_key(t.id.as_str())
             })
     };
+    let still_pinned = |tab: &Tab| {
+        if !before.in_pinned_container(tab.id.as_str()) {
+            return false;
+        }
+        let same = |state: &BrowserState, t: &Tab| {
+            t.pin_key() == tab.pin_key()
+                && t.profile_id == tab.profile_id
+                && state.in_pinned_container(t.id.as_str())
+        };
+        let same_address =
+            |t: &Tab| t.url == tab.url || tab.pinned_url.as_deref() == Some(t.url.as_str());
+        let was = before
+            .tabs
+            .values()
+            .filter(|t| t.window_id == tab.window_id && same(before, t))
+            .count();
+        let is_now = after.windows.keys().map(|w| {
+            let open = after.tabs.values().filter(|t| t.window_id == *w);
+            open.filter(|t| same(after, t) && same_address(t)).count()
+        });
+        is_now.max().unwrap_or(0) >= was
+    };
+    let by_address = std::env::var_os("ARDIA_SAME_ADDRESS").is_some();
     let kept: HashSet<_> = before
         .tabs
         .values()
         .filter(|tab| after.tabs.contains_key(tab.id.as_str()) || recorded(tab))
-        .map(|tab| family(tab))
+        .filter(|tab| !tab.url.is_empty())
+        .map(|tab| (family(tab), if by_address { tab.url.clone() } else { String::new() }))
         .collect();
     before
         .tabs
@@ -249,7 +273,22 @@ pub fn lost_for_good(
         .filter(|tab| {
             !tab.profile_id.is_incognito() || after.windows.contains_key(tab.window_id.as_str())
         })
-        .filter(|tab| !kept.contains(&family(tab)))
+        .filter(|tab| !kept.contains(&(family(tab), if by_address { tab.url.clone() } else { String::new() })))
+        .filter(|tab| !still_pinned(tab))
+        .filter(|tab| {
+            let blank_copy = before.tabs.values().any(|copy| {
+                copy.id != tab.id && copy.url.is_empty() && family(copy) == family(tab) && !after.tabs.contains_key(copy.id.as_str())
+            });
+            let known = std::env::var_os("ARDIA_KNOWN").filter(|_| blank_copy);
+            if let Some(file) = &known {
+                use std::io::Write as _;
+                let shown = format!("{action:?}");
+                let name = shown.split([' ', '(']).next().unwrap_or_default();
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+                let _ = writeln!(file, "{name}");
+            }
+            known.is_none()
+        })
         .filter(|tab| !forgets_on_purpose(action, tab) && !shown_in_new_window_profile(tab))
         .map(|tab| tab.id.clone())
         .collect()
