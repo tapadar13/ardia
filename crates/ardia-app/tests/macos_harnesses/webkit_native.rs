@@ -947,6 +947,45 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         pump(Duration::from_millis(50));
     }
 
+    fn stop_in_a_restored_tab(probe: &mut Probe, base: &str, delay: u64) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new(format!("pending-stop-restored-{}", page::next_generation()));
+        let last = format!("{base}/theme");
+        let shows = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let first = page::open(spec(&tab, probe.home.clone(), &seen)).is_some()
+            && wait(20, || shows("/upload"));
+        page::load(&tab, &last);
+        let visited = first && wait(20, || shows("/theme"));
+        page::close(&tab);
+        page::flush_history();
+        let opened = page::open(spec(&tab, last, &seen)).is_some();
+        let restored = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoBack() });
+        let began = Instant::now();
+        if delay > 0 {
+            pump(Duration::from_millis(delay));
+        }
+        let lead = began.elapsed();
+        let before_stop = load_state(&tab);
+        page::stop(&tab);
+        let ended = wait(2, || !services::page_loading(&tab));
+        let label = format!("restored tab, stop after {delay:03} ms");
+        eprintln!(
+            "PROBE {label}: ended={ended} real={restored} visited={visited} opened={opened} lead={lead:?} before[{before_stop}] after[{}]",
+            load_state(&tab)
+        );
+        let row = probe.tally.entry(label).or_default();
+        row[0] += 1;
+        row[1] += usize::from(!ended);
+        row[3] += usize::from(before_stop.starts_with("loading=true"));
+        if !restored {
+            eprintln!("PROBE the tab wasn't restored");
+        }
+        page::close(&tab);
+    }
+
     fn pending_stop_probe(base: &str, server: &Server) -> i32 {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("pending-stop-probe");
@@ -1037,6 +1076,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                     stop_in_a_new_tab(&mut probe, &label, &cross, || {
                         pump(Duration::from_millis(delay));
                     });
+                }
+            }
+        }
+        if quiet {
+            for delay in [0, 1, 2, 5, 10, 15, 20, 30, 40, 60, 80, 120] {
+                for _ in 0..4 {
+                    stop_in_a_restored_tab(&mut probe, base, delay);
                 }
             }
         }
