@@ -80,6 +80,7 @@ define_class!(
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
+                self.ivars().own_navigations.borrow_mut().take_held_stop();
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()
