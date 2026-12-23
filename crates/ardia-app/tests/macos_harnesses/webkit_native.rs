@@ -986,7 +986,200 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&tab);
     }
 
+    struct StopRound<'a> {
+        case: &'a str,
+        url: &'a str,
+        presses: u64,
+        apart: u64,
+        slowly: bool,
+    }
+
+    struct StopChecks<'a> {
+        tab: &'a TabId,
+        server: &'a Server,
+        home: String,
+        tally: std::collections::BTreeMap<String, [usize; 6]>,
+        slowest: Duration,
+    }
+
+    impl StopChecks<'_> {
+        fn settled_on(&self, path: &str) -> bool {
+            !services::page_loading(self.tab)
+                && page::web_of(self.tab)
+                    .is_some_and(|web| page::current_url(&web).ends_with(path))
+        }
+
+        fn state(&self) -> String {
+            page::web_of(self.tab).map_or_else(|| "no page".to_owned(), |web| page::web_state(&web))
+        }
+
+        fn forget_request(&self) {
+            drop(self.server.pending.lock().expect("pending request").take());
+        }
+
+        fn go(&self, path: &str) -> bool {
+            let before = page::document_count(self.tab);
+            page::load(self.tab, &format!("{}{path}", self.home));
+            wait(20, || {
+                page::document_count(self.tab) > before && self.settled_on(path)
+            })
+        }
+
+        fn round(&mut self, round: &StopRound) {
+            let case = round.case;
+            page::start_load_trace();
+            let began = Instant::now();
+            page::load(self.tab, round.url);
+            if round.slowly {
+                turn_by_turn(400, 50, || {
+                    self.server.pending.lock().is_ok_and(|p| p.is_some())
+                });
+            }
+            for press in 0..round.presses {
+                if press > 0 && round.apart > 0 {
+                    pump(Duration::from_millis(round.apart));
+                }
+                page::stop(self.tab);
+            }
+            let pressed = began.elapsed();
+            let ended = wait(3, || self.settled_on("/strict"));
+            let took = began.elapsed().saturating_sub(pressed);
+            let trace = page::load_trace();
+            let started = trace.iter().any(|line| line.contains(": started "));
+            let passed = trace.iter().any(|line| line.contains("goes out=true"));
+            let state = self.state();
+            let mut row = self.tally.get(case).copied().unwrap_or_default();
+            row[0] += 1;
+            if ended {
+                self.slowest = self.slowest.max(took);
+            } else {
+                row[1] += 1;
+                row[2] += usize::from(!started);
+                row[3] += usize::from(started && !passed);
+                row[4] += usize::from(passed);
+            }
+            if row[0] <= 2 || !ended {
+                eprintln!(
+                    "{} {case}, round {}: {took:?}, {state}\n    {}",
+                    if ended { "EXAMPLE" } else { "STUCK" },
+                    row[0],
+                    trace.join("\n    ")
+                );
+            }
+            if !ended {
+                pump(Duration::from_secs(2));
+                let later = self.state();
+                page::stop(self.tab);
+                let helped = wait(1, || !services::page_loading(self.tab));
+                eprintln!("    2 s later: {later}; one more Stop helped={helped}");
+                row[5] += usize::from(helped);
+                let back = self.go("/strict");
+                eprintln!("    a new page loads afterwards={back}");
+            }
+            self.tally.insert(case.to_owned(), row);
+            self.forget_request();
+        }
+
+        fn new_address(&mut self, cross: &str) {
+            page::start_load_trace();
+            page::load(self.tab, cross);
+            page::stop(self.tab);
+            let committed = self.go("/theme");
+            let trace = page::load_trace();
+            pump(Duration::from_millis(100));
+            let stayed = self.settled_on("/theme");
+            let row = self
+                .tally
+                .entry("I a new address right after Stop".to_owned())
+                .or_default();
+            row[0] += 1;
+            row[1] += usize::from(!(committed && stayed));
+            if !(committed && stayed) {
+                eprintln!("STUCK new address\n    {}", trace.join("\n    "));
+            }
+            self.forget_request();
+            self.go("/strict");
+        }
+    }
+
+    fn early_stop_checks(base: &str, server: &Server, kind: &str, rounds: usize) -> i32 {
+        page::stop_by_refusing(kind.contains("refused"));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("early-stop-checks");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        if !opened || window.is_none() || !wait(20, titled(&seen, "strict")) {
+            eprintln!("PROBE couldn't open the start page");
+            return 1;
+        }
+        let cross = format!("http://localhost:{}/pending", server.port);
+        let same = format!("{base}/pending");
+        let redirected = format!("{base}/to-pending");
+        let elsewhere = format!("{base}/to-other-site");
+        let mut checks = StopChecks {
+            tab: &tab,
+            server,
+            home: base.to_owned(),
+            tally: std::collections::BTreeMap::new(),
+            slowest: Duration::ZERO,
+        };
+        let stop = |case, url, presses, apart, slowly| StopRound {
+            case,
+            url,
+            presses,
+            apart,
+            slowly,
+        };
+        let check = [
+            stop("A the check: other site, once", cross.as_str(), 1, 0, false),
+            stop("B the check: other site, twice", cross.as_str(), 2, 0, false),
+            stop("C the check: same site", same.as_str(), 1, 0, false),
+            stop("D the check: same-site redirect", redirected.as_str(), 1, 0, false),
+        ];
+        for _ in 0..rounds {
+            for round in &check {
+                checks.round(round);
+            }
+        }
+        for round in [
+            stop("E other site, once, again and again", cross.as_str(), 1, 0, false),
+            stop("F other site, twice, again and again", cross.as_str(), 2, 0, false),
+            stop("G other site, second Stop 50 ms later", cross.as_str(), 2, 50, false),
+        ] {
+            for _ in 0..rounds {
+                checks.round(&round);
+            }
+        }
+        let fresh = stop("H other site, once, after a fresh page", cross.as_str(), 1, 0, false);
+        for _ in 0..rounds {
+            checks.go("/strict");
+            checks.round(&fresh);
+        }
+        for _ in 0..rounds {
+            checks.new_address(&cross);
+        }
+        let gap = stop("J redirect to another site, in the gap", elsewhere.as_str(), 1, 0, true);
+        for _ in 0..rounds.div_ceil(6) {
+            checks.round(&gap);
+        }
+        for (case, [rounds, stuck, silent, unmatched, passed, helped]) in &checks.tally {
+            eprintln!(
+                "TALLY {kind} {case}: {rounds} rounds, {stuck} stuck ({silent} never started, {unmatched} started but the Stop stayed, {passed} stopped after the start), one more Stop helped {helped}"
+            );
+        }
+        eprintln!("TALLY {kind} slowest good end: {:?}", checks.slowest);
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
+        0
+    }
+
     fn pending_stop_probe(base: &str, server: &Server) -> i32 {
+        if let Some(kind) = std::env::args().nth(3).filter(|kind| kind.contains("check-")) {
+            let rounds = std::env::args().nth(4).and_then(|n| n.parse().ok()).unwrap_or(60);
+            return early_stop_checks(base, server, &kind, rounds);
+        }
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("pending-stop-probe");
         let home = format!("{base}/upload");

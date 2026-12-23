@@ -33,7 +33,8 @@ define_class!(
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
-            unsafe fn redirected(&self, _web: &WKWebView, navigation: Option<&WKNavigation>) {
+            unsafe fn redirected(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                trace(web, || format!("redirected {}", named(navigation)));
                 self.ivars()
                     .site_data_navigation
                     .replace(navigation.map(|navigation| navigation.retain()));
@@ -41,6 +42,7 @@ define_class!(
 
             #[unsafe(method(webView:didCommitNavigation:))]
             unsafe fn committed(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                trace(web, || format!("committed {}", named(navigation)));
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
@@ -62,6 +64,9 @@ define_class!(
                 navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
+                trace(web, || {
+                    format!("failed {} with {} {}", named(navigation), error.domain(), error.code())
+                });
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
@@ -80,6 +85,7 @@ define_class!(
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
+                trace(web, || "the page's process ended".to_owned());
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()

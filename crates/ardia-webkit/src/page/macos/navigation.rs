@@ -168,6 +168,15 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
+    if to_be_refused(action) {
+        trace(web, || "refusing the marked load".to_owned());
+        handler.call((
+            WKNavigationActionPolicy::Cancel,
+            NonNull::from(preferences),
+        ));
+        trace(web, || "refused the marked load".to_owned());
+        return;
+    }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
@@ -184,6 +193,7 @@ pub(super) fn decide_navigation(
         return;
     }
     let policy = delegate.policy_for(web, action, preferences);
+    trace(web, || format!("asked about {:?}: {policy:?}", main_frame_url(action)));
     let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
     else {
         handler.call((policy, NonNull::from(preferences)));
@@ -203,7 +213,9 @@ pub(super) fn decide_navigation(
         .map(|s| s.to_string());
     let block = handler.copy();
     let kept = preferences.retain();
+    let asked = web.retain();
     let answer = crate::answer::Answer::new(WKNavigationActionPolicy::Cancel, move |policy| {
+        trace(&asked, || format!("answering {policy:?}"));
         block.call((policy, NonNull::from(&*kept)))
     });
     let profile = delegate.ivars().profile.borrow().clone();

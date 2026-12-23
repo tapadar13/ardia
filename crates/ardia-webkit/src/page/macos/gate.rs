@@ -131,6 +131,9 @@ pub(super) fn delegate_of(tab: &TabId) -> Option<Retained<PageDelegate>> {
 
 pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigation>>) {
     if let Some(navigation) = sent {
+        if let Some(web) = delegate.web() {
+            trace(&web, || format!("load sent as {:p}", &*navigation));
+        }
         delegate
             .ivars()
             .early_stop
@@ -150,10 +153,96 @@ pub(super) fn note_restoring(delegate: &PageDelegate) {
 
 const PROGRESS_BEFORE_START: f64 = 0.1;
 
+const REFUSED: &str = "X-Ardia-Stopped-Load";
+
+type LoadTrace = Option<(std::time::Instant, Vec<String>)>;
+
+thread_local! {
+    static LOAD_TRACE: RefCell<LoadTrace> = const { RefCell::new(None) };
+    static STOPS_BY_REFUSING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn start_load_trace() {
+    LOAD_TRACE.with(|trace| *trace.borrow_mut() = Some((std::time::Instant::now(), Vec::new())));
+}
+
+pub fn load_trace() -> Vec<String> {
+    LOAD_TRACE.with(|trace| {
+        trace
+            .borrow()
+            .as_ref()
+            .map(|(_, lines)| lines.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub fn stop_by_refusing(on: bool) {
+    STOPS_BY_REFUSING.with(|refusing| refusing.set(on));
+}
+
+pub(super) fn stops_by_refusing() -> bool {
+    STOPS_BY_REFUSING.with(Cell::get)
+}
+
+pub fn web_state(web: &WKWebView) -> String {
+    let (page, next): (i32, i32) = unsafe {
+        (
+            msg_send![web, _webProcessIdentifier],
+            msg_send![web, _provisionalWebProcessIdentifier],
+        )
+    };
+    let (loading, progress) = unsafe { (web.isLoading(), web.estimatedProgress()) };
+    format!("loading={loading} progress={progress:.2} page_process={page} next_process={next}")
+}
+
+pub(super) fn trace(web: &WKWebView, line: impl FnOnce() -> String) {
+    LOAD_TRACE.with(|trace| {
+        if let Some((began, lines)) = trace.borrow_mut().as_mut() {
+            let at = began.elapsed().as_secs_f64() * 1000.0;
+            lines.push(format!("{at:.1} ms: {} [{}]", line(), web_state(web)));
+        }
+    });
+}
+
+pub(super) fn named(navigation: Option<&WKNavigation>) -> String {
+    navigation.map_or_else(|| "no navigation".to_owned(), |navigation| format!("{navigation:p}"))
+}
+
+pub(super) fn start_pending(web: &WKWebView) -> bool {
+    unsafe { web.isLoading() && web.estimatedProgress() <= PROGRESS_BEFORE_START }
+}
+
+pub(super) fn refuse_unstarted_load(web: &WKWebView) {
+    let shown = Some(committed_url(web)).filter(|url| !url.is_empty());
+    let shown = NSString::from_str(shown.as_deref().unwrap_or("about:blank"));
+    let Some(url) = NSURL::URLWithString(&shown) else {
+        return;
+    };
+    let sent: Option<Retained<WKNavigation>> = unsafe {
+        let request: Retained<AnyObject> =
+            msg_send![objc2::class!(NSMutableURLRequest), requestWithURL: &*url];
+        let _: () = msg_send![&*request, setValue: &*NSString::from_str("1"), forHTTPHeaderField: &*NSString::from_str(REFUSED)];
+        msg_send![web, loadRequest: &*request]
+    };
+    trace(web, || format!("sent a load to refuse as {}", named(sent.as_deref())));
+}
+
+pub(super) fn to_be_refused(action: &WKNavigationAction) -> bool {
+    let request = unsafe { action.request() };
+    let marked: Option<Retained<NSString>> = unsafe {
+        msg_send![&*request, valueForHTTPHeaderField: &*NSString::from_str(REFUSED)]
+    };
+    marked.is_some()
+}
+
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
-    let start_pending =
-        unsafe { web.isLoading() && web.estimatedProgress() <= PROGRESS_BEFORE_START };
-    delegate.ivars().early_stop.borrow_mut().hold(start_pending)
+    let held = delegate
+        .ivars()
+        .early_stop
+        .borrow_mut()
+        .hold(start_pending(web));
+    trace(web, || format!("Stop pressed, held={held}"));
+    held
 }
 
 pub(super) fn pass_on_held_stop(
@@ -169,8 +258,15 @@ pub(super) fn pass_on_held_stop(
         .started(by_page, |sent| {
             navigation.is_some_and(|started| std::ptr::eq(&**sent, started))
         });
+    trace(web, || {
+        format!(
+            "started {}, by the page={by_page}, held Stop goes out={stopped}",
+            named(navigation)
+        )
+    });
     if stopped {
         unsafe { web.stopLoading() };
+        trace(web, || "held stopLoading sent".to_owned());
     }
 }
 

@@ -1,19 +1,20 @@
 #!/bin/bash
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-load=0 rounds=100 busy_count=12 guard="" limit=97 silence=30 tidy=0
+load=0 checks=0 rounds=100 busy_count=12 guard="" limit=97 silence=30 tidy=0
 usage() {
-  echo "usage: run.sh [--load] [--rounds N] [--busy N] [--guard 'READINGS COMMAND'] [--tidy]" >&2
+  echo "usage: run.sh [--load] [--checks N | --rounds N] [--busy N] [--guard 'READINGS COMMAND'] [--tidy]" >&2
   exit 64
 }
 while [ $# -gt 0 ]; do
   case "$1" in
     --load) load=1; shift ;;
     --tidy) tidy=1; shift ;;
-    --rounds | --busy | --guard)
+    --rounds | --checks | --busy | --guard)
       [ $# -ge 2 ] && [ -n "$2" ] || usage
       case "$1" in
         --rounds) rounds=$2 ;;
+        --checks) checks=$2 ;;
         --busy) busy_count=$2 ;;
         --guard) guard=$2 ;;
       esac
@@ -22,7 +23,7 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-case "$rounds$busy_count" in *[!0-9]*) usage ;; esac
+case "$rounds$checks$busy_count" in *[!0-9]*) usage ;; esac
 
 out="$here/results-$(date +%H%M%S)-$$"
 mkdir -p "$out" "$here/tmp"
@@ -122,7 +123,7 @@ probe() {
   running=""
   stop_load
   say "$name: exit $code after $waited s"
-  grep -E "TALLY|panicked|PROBE (the|couldn)|still loading|never ended|ended late" "$log" | tee -a "$out/summary.txt"
+  grep -E "TALLY|^STUCK|panicked|PROBE (the|couldn)|still loading|never ended|ended late" "$log" | tee -a "$out/summary.txt"
   sync
   /usr/bin/log show --start "$began" --info --debug --style compact --predicate 'process == "pending-stop-harness"' 2>&1 | tail -n +2 > "$out/$name.system.log"
   grep -E "stopLoading|Simulating a didFail|didStartProvisionalLoad|didFailProvisionalLoad|didReceiveServerRedirect|loadRequest" "$out/$name.system.log" > "$out/$name.webkit.log"
@@ -150,10 +151,16 @@ in_parts() {
   defaults read /System/Library/Frameworks/WebKit.framework/Resources/Info.plist CFBundleVersion
   sysctl -n hw.ncpu
 } | tee "$out/summary.txt"
-in_parts calm "$rounds" 25 0
-probe sweep quiet 0 1500 0
-if [ "$load" = 1 ]; then
-  if first_reading; then in_parts loaded "$((rounds * 2))" 40 1; fi
+if [ "$checks" -gt 0 ]; then
+  in_parts check-held "$checks" 20 0
+  in_parts check-refused "$checks" 20 0
+  if [ "$load" = 1 ] && first_reading; then
+    in_parts loaded-check-held "$checks" 20 1 && in_parts loaded-check-refused "$checks" 20 1
+  fi
+else
+  in_parts calm "$rounds" 25 0
+  probe sweep quiet 0 1500 0
+  if [ "$load" = 1 ] && first_reading; then in_parts loaded "$((rounds * 2))" 40 1; fi
 fi
 if [ -n "$stopped" ]; then say "STOPPED for the Mac's sake: $stopped"; fi
 

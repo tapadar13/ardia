@@ -55,8 +55,15 @@ fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) 
 pub fn stop(tab: &TabId) {
     with_page(tab, |page| {
         page.delegate.ivars().first_load.disarm();
-        if !hold_stop_until_start(&page.delegate, &page.web) {
+        if stops_by_refusing() {
             unsafe { page.web.stopLoading() };
+            trace(&page.web, || "Stop pressed, stopLoading sent".to_owned());
+            if start_pending(&page.web) {
+                refuse_unstarted_load(&page.web);
+            }
+        } else if !hold_stop_until_start(&page.delegate, &page.web) {
+            unsafe { page.web.stopLoading() };
+            trace(&page.web, || "stopLoading sent at the press".to_owned());
         }
         reveal_initial_page(&page.web);
     });
