@@ -40,6 +40,9 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 ChangesAssociations=yes
+#ifdef InstalledBytes
+UninstallDisplaySize={#InstalledBytes}
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -51,13 +54,18 @@ Source: "{#RetiredList}"; DestName: "retired-shell.txt"; Flags: dontcopy
 #ifdef KeptList
 Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
 #endif
-Source: "{#Source}\Ardia.exe"; Flags: dontcopy
-Source: "{#Source}\ArdiaApp.dll"; Flags: dontcopy
-Source: "{#Source}\chrome_elf.dll"; Flags: dontcopy
-Source: "{#Source}\chrome.dll"; Flags: dontcopy
-Source: "{#Source}\*"; DestDir: "{code:NewFilesFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Source}\Ardia.exe"; DestDir: "{tmp}\ready"; Flags: dontcopy
+Source: "{#Source}\ArdiaApp.dll"; DestDir: "{tmp}\ready"; Flags: dontcopy
+Source: "{#Source}\chrome_elf.dll"; DestDir: "{tmp}\ready"; Flags: dontcopy
+Source: "{#Source}\chrome.dll"; DestDir: "{tmp}\ready"; Flags: dontcopy
+Source: "{#Source}\*"; DestDir: "{tmp}\ready"; Excludes: "\Ardia.exe,\ArdiaApp.dll,\chrome_elf.dll,\chrome.dll"; Flags: dontcopy recursesubdirs ignoreversion skipifsourcedoesntexist
 #ifdef ShellManifest
-Source: "{#ShellManifest}"; DestDir: "{code:NewFilesFolder}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
+Source: "{#ShellManifest}"; DestDir: "{tmp}\ready"; DestName: "ardia-{#Shell}-files.txt"; Flags: dontcopy
+#endif
+Source: "{#Icon}"; DestDir: "{tmp}\ready"; DestName: "Ardia.ico"; Flags: dontcopy solidbreak
+Source: "{#Source}\*"; DestDir: "{code:NewFilesFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion; Check: not UsesReadyFiles
+#ifdef ShellManifest
+Source: "{#ShellManifest}"; DestDir: "{code:NewFilesFolder}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion; Check: not UsesReadyFiles
 #endif
 Source: "{#Icon}"; DestDir: "{code:NewFilesFolder}"; DestName: "Ardia.ico"; Flags: ignoreversion; AfterInstall: PutNewFilesInPlace
 Source: "{code:NoFileUnlessRefused}"; DestDir: "{app}"; Flags: external skipifsourcedoesntexist ignoreversion
@@ -134,6 +142,8 @@ function MoveFileEx(ExistingName, NewName: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
 function FlushFileBuffers(Handle: Cardinal): Boolean;
   external 'FlushFileBuffers@kernel32.dll stdcall';
+function GetFileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 function GetTickCount64: Int64;
   external 'GetTickCount64@kernel32.dll stdcall';
 function GetSystemMetrics(Index: Integer): Integer;
@@ -142,6 +152,11 @@ function GetSystemMetrics(Index: Integer): Integer;
 function RelaunchAsked: Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
+function PrepareAsked: Boolean;
+begin
+  Result := ExpandConstant('{param:prepare|0}') = '1';
 end;
 
 function OpenedByNobody(Path: String): Boolean;
@@ -206,7 +221,7 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID <> wpPreparing) or not RelaunchAsked then Exit;
+  if (CurPageID <> wpPreparing) or not RelaunchAsked or PrepareAsked then Exit;
   if FolderBlocksUpdate(ExpandConstant('{app}')) then
   begin
     WizardForm.PreparingYesRadio.Checked := True;
@@ -245,19 +260,22 @@ begin
   if not IsAppControlBlock(Result) then Result := 0;
 end;
 
-function NewFilesBlock: Integer;
+function NewFilesBlock(Unpacked: String): Integer;
 var
   Names: TArrayOfString;
+  Folder: String;
   I: Integer;
 begin
+  Folder := Unpacked;
+  if Unpacked = '' then Folder := ExpandConstant('{tmp}');
   Result := 0;
   Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome_elf.dll', 'chrome.dll'];
   try
     for I := 0 to GetArrayLength(Names) - 1 do
     begin
-      ExtractTemporaryFile(Names[I]);
-      Result := ImageBlock(ExpandConstant('{tmp}\') + Names[I]);
-      DeleteFile(ExpandConstant('{tmp}\') + Names[I]);
+      if Unpacked = '' then ExtractTemporaryFile(Names[I]);
+      Result := ImageBlock(Folder + '\' + Names[I]);
+      if Unpacked = '' then DeleteFile(Folder + '\' + Names[I]);
       if Result <> 0 then
       begin
         Log('Windows blocks ' + Names[I] + ' (error ' + IntToStr(Result) + '), so nothing is installed');
@@ -315,10 +333,11 @@ const
   Replace = $1;
   ReplaceAndWait = $1 or $8;
   InUseText = 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
+  ReadyList = 'ardia-ready-files.txt';
   DiskText = 'Setup could not check the new files, so nothing was installed or changed. Make sure this PC has free disk space, then run this installer again.';
 
 var
-  UpdateKnown, IsUpdate, SwapRefused: Boolean;
+  UpdateKnown, IsUpdate, SwapRefused, ReadyFilesUsed: Boolean;
 
 function StagingFolder: String;
 begin
@@ -341,6 +360,11 @@ begin
     Result := StagingFolder + '\new'
   else
     Result := ExpandConstant('{app}');
+end;
+
+function UsesReadyFiles: Boolean;
+begin
+  Result := ReadyFilesUsed;
 end;
 
 procedure RegisterExtraCloseApplicationsResources;
@@ -369,7 +393,7 @@ begin
   if not FindFirst(Folder + '\' + Below + '*', Found) then Exit;
   try
     repeat
-      if (Found.Attributes and $10) = 0 then
+      if (Found.Attributes and $410) <> $10 then
         Names.Add(Below + Found.Name)
       else if (Found.Name <> '.') and (Found.Name <> '..') then
         ListFiles(Folder, Below + Found.Name + '\', Names);
@@ -554,7 +578,7 @@ begin
   Result := WrittenToDisk(StagingFolder + '\swap.partial') and MoveFileEx(StagingFolder + '\swap.partial', StagingFolder + '\swap.txt', ReplaceAndWait);
 end;
 
-function StagingCleared: Boolean;
+function StagingCleared(KeepsReady: Boolean): Boolean;
 begin
   Result := RemovedBefore(StagingFolder + '\swap.txt', StagingFolder + '\swap.done', GetTickCount64 + 5000);
   if not Result then
@@ -562,7 +586,12 @@ begin
     Log('Update: the list of files is in use, so the next setup clears the rest');
     Exit;
   end;
-  DelTree(StagingFolder, True, True, True);
+  DelTree(StagingFolder + '\*', False, True, False);
+  DelTree(StagingFolder + '\new', True, True, True);
+  DelTree(StagingFolder + '\old', True, True, True);
+  DelTree(StagingFolder + '\added', True, True, True);
+  if not KeepsReady then DelTree(StagingFolder + '\ready', True, True, True);
+  RemoveDir(StagingFolder);
   Result := not DirExists(StagingFolder + '\new') and not DirExists(StagingFolder + '\old') and not DirExists(StagingFolder + '\added') and not FileExists(StagingFolder + '\done.txt');
   if not Result then Log('Update: ' + StagingFolder + ' could not be cleared');
 end;
@@ -585,7 +614,7 @@ begin
       Names.Free;
     end;
   end;
-  Result := Result and StagingCleared;
+  Result := Result and StagingCleared(True);
 end;
 
 function LibrariesFree(Folder: String): Boolean;
@@ -643,7 +672,7 @@ begin
       Log('Update: all ' + IntToStr(Replaced) + ' new files are in place');
       if Replaced > 0 then WrittenToDisk(ExpandConstant('{app}\') + Names[Replaced - 1]);
       SaveStringToFile(StagingFolder + '\done.txt', '', False);
-      StagingCleared;
+      StagingCleared(False);
       Exit;
     end;
     if (Replaced < Names.Count) and OldKept and not FileExists(ExpandConstant('{app}\') + Names[Replaced]) then Replaced := Replaced + 1;
@@ -651,7 +680,7 @@ begin
     if OldComplete then
     begin
       Log('Update: the old version is complete again');
-      StagingCleared;
+      StagingCleared(False);
     end;
   finally
     Names.Free;
@@ -697,12 +726,146 @@ begin
   Result := not FileExists(StagingFolder + '\swap.txt') or FileExists(StagingFolder + '\done.txt');
 end;
 
+function FilesWithSizes(Folder: String): String;
+var
+  Names: TStringList;
+  I: Integer;
+  Size: Int64;
+begin
+  Result := '{#Version} {#Cpu}' + #13#10;
+  Names := TStringList.Create;
+  try
+    ListFiles(Folder, '', Names);
+    Names.Sort;
+    for I := 0 to Names.Count - 1 do
+      if Names[I] <> ReadyList then
+      begin
+        if ((GetFileAttributes(Folder + '\' + Names[I]) and $400) <> 0) or not FileSize64(Folder + '\' + Names[I], Size) then Size := -1;
+        Result := Result + IntToStr(Size) + '|' + Names[I] + #13#10;
+      end;
+  finally
+    Names.Free;
+  end;
+end;
+
+function CompleteIn(Folder: String): Boolean;
+var
+  Listed: AnsiString;
+begin
+  Result := ((GetFileAttributes(Folder) and $410) = $10) and LoadStringFromFile(Folder + '\' + ReadyList, Listed) and (String(Listed) = FilesWithSizes(Folder));
+end;
+
+function FolderMoved(Source, Target: String): Boolean;
+var
+  Deadline: Int64;
+begin
+  Deadline := GetTickCount64 + 5000;
+  Result := MoveFileEx(Source, Target, $8);
+  while not Result and DirExists(Source) and not DirExists(Target) and (GetTickCount64 < Deadline) do
+  begin
+    Sleep(250);
+    Result := MoveFileEx(Source, Target, $8);
+  end;
+end;
+
+function ReadyFilesTakenOrGone: Boolean;
+var
+  Taken: String;
+begin
+  Result := True;
+  if not DirExists(StagingFolder + '\ready') then Exit;
+  Taken := StagingFolder + '\new';
+  ReadyFilesUsed := UpdatesAnInstall and FolderMoved(StagingFolder + '\ready', Taken) and CompleteIn(Taken) and DeleteFile(Taken + '\' + ReadyList);
+  if ReadyFilesUsed then
+    Log('Update: the files that were unpacked ahead are used')
+  else
+  begin
+    Log('Update: the files that were unpacked ahead are not complete or not for this version, so everything is unpacked');
+    Result := StagingCleared(False);
+  end;
+end;
+
+function UnpackedAndScanned(Folder: String): Boolean;
+var
+  Names: TStringList;
+  Extension: String;
+  I: Integer;
+begin
+  Result := False;
+  ExtractTemporaryFiles('{tmp}\ready\*');
+  Names := TStringList.Create;
+  try
+    ListFiles(Folder, '', Names);
+    for I := 0 to Names.Count - 1 do
+    begin
+      if not WrittenToDisk(Folder + '\' + Names[I]) then Exit;
+      Extension := Lowercase(ExtractFileExt(Names[I]));
+      if (Extension = '.exe') or (Extension = '.dll') then ImageBlock(Folder + '\' + Names[I]);
+    end;
+  finally
+    Names.Free;
+  end;
+  Result := (NewFilesBlock(Folder) = 0) and SaveStringToFile(Folder + '\' + ReadyList, FilesWithSizes(Folder), False) and WrittenToDisk(Folder + '\' + ReadyList);
+end;
+
+procedure PrepareUpdate;
+var
+  Ready, Unpacked, Installed, Before: String;
+#ifdef NeededMB
+  FreeBytes, TotalBytes: Int64;
+#endif
+begin
+  Ready := StagingFolder + '\ready';
+  Unpacked := ExpandConstant('{tmp}\ready');
+  Installed := ExpandConstant('{app}\Ardia.build.json');
+  Before := ExpandConstant('{tmp}\installed.json');
+  if not UpdatesAnInstall or FileExists(StagingFolder + '\swap.txt') or not CreateHardLink(Before, Installed, 0) then
+  begin
+    Log('Update: nothing is unpacked ahead, because no complete Ardia is installed on the disk of the temporary folder');
+    Exit;
+  end;
+  if CompleteIn(Ready) then
+  begin
+    Log('Update: the files of this version are already unpacked');
+    Exit;
+  end;
+  DelTree(Ready, True, True, True);
+  RemoveDir(StagingFolder);
+#ifdef NeededMB
+  if GetSpaceOnDisk64(ExpandConstant('{app}'), FreeBytes, TotalBytes) and (FreeBytes div 1048576 < {#NeededMB}) then
+  begin
+    Log('Update: too little free disk space to unpack ahead');
+    Exit;
+  end;
+#endif
+  if UnpackedAndScanned(Unpacked) and (CreateDir(StagingFolder) or DirExists(StagingFolder)) and FolderMoved(Unpacked, Ready) then
+    Log('Update: the files are unpacked and wait in ' + Ready)
+  else
+    Log('Update: the files could not be unpacked ahead');
+  if SameFile(Ready + '\Ardia.build.json', Installed) or not SameFile(Before, Installed) then
+  begin
+    Log('Update: another setup installed Ardia meanwhile, so the unpacked files go');
+    DelTree(Ready, True, True, True);
+  end;
+  RemoveDir(StagingFolder);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Waited, Block: Integer;
   FreeBytes, TotalBytes: Int64;
 begin
   Result := '';
+  if PrepareAsked then
+  begin
+    Result := 'This setup only unpacked the update ahead, so nothing was installed or changed.';
+    try
+      PrepareUpdate;
+    except
+      Log('Update: the files could not be unpacked ahead: ' + GetExceptionMessage);
+    end;
+    Exit;
+  end;
   Waited := 0;
   while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
   begin
@@ -716,14 +879,14 @@ begin
     if VersionComplete then ReopenArdia;
     Exit;
   end;
-  if not InterruptedSwapUndone then
+  if not InterruptedSwapUndone or not ReadyFilesTakenOrGone then
   begin
     Result := InUseText;
     if RelaunchAsked and VersionComplete then ReopenArdia;
     Exit;
   end;
 #ifdef NeededMB
-  if GetSpaceOnDisk64(ExistingFolder(ExpandConstant('{app}')), FreeBytes, TotalBytes) and (FreeBytes div 1048576 < {#NeededMB}) then
+  if not ReadyFilesUsed and GetSpaceOnDisk64(ExistingFolder(ExpandConstant('{app}')), FreeBytes, TotalBytes) and (FreeBytes div 1048576 < {#NeededMB}) then
   begin
     if UpdatesAnInstall then
       Result := 'Ardia needs {#NeededMB} MB of free disk space to update, but only ' + IntToStr(FreeBytes div 1048576) + ' MB is free. Your current version of Ardia is untouched and keeps working. Free some space, then update again.'
@@ -734,8 +897,12 @@ begin
     Exit;
   end;
 #endif
-  Block := NewFilesBlock;
+  if ReadyFilesUsed then
+    Block := NewFilesBlock(StagingFolder + '\new')
+  else
+    Block := NewFilesBlock('');
   if Block = 0 then Exit;
+  StagingCleared(False);
   if Block < 0 then
     Result := DiskText
   else
@@ -868,9 +1035,6 @@ const
 var
   PreviousOwnFound: Boolean;
   PreviousOwn: TArrayOfString;
-
-function GetFileAttributes(Name: String): Cardinal;
-  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function IsReparsePoint(Path: String): Boolean;
 var

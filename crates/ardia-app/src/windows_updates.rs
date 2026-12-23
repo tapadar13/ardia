@@ -551,13 +551,7 @@ impl Held {
     }
 }
 
-struct Verified {
-    folder: File,
-    file: File,
-    run_path: PathBuf,
-}
-
-fn open_verified(ready: &Ready) -> Result<Verified, Failure> {
+fn open_verified(ready: &Ready) -> Result<(File, File, PathBuf), Failure> {
     let parent = ready.path.parent().ok_or(Failure::Checksum)?;
     let folder = open_folder_held(parent).map_err(|_| Failure::Checksum)?;
     if !plain_folder(&folder) {
@@ -568,19 +562,11 @@ fn open_verified(ready: &Ready) -> Result<Verified, Failure> {
         return Err(Failure::Checksum);
     }
     let run_path = child_of(&folder, &file, &ready.path).ok_or(Failure::Checksum)?;
-    Ok(Verified {
-        folder,
-        file,
-        run_path,
-    })
+    Ok((folder, file, run_path))
 }
 
 pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
-    let Verified {
-        folder,
-        file,
-        run_path,
-    } = open_verified(ready)?;
+    let (folder, file, run_path) = open_verified(ready)?;
     Ok(Held {
         folder,
         file,

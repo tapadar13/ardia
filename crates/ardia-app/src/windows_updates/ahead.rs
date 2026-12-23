@@ -1,5 +1,3 @@
-use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -7,16 +5,14 @@ use std::time::{Duration, Instant};
 use super::at_quit::{INSTALLER_ARGS, spawn_installer};
 use super::{Failure, Install, Offer, Ready, launch_failure, open_verified};
 
-pub const UNPACK_ARG: &str = "/prepare=1";
-pub const AHEAD_FOLDER: &str = "Next";
-pub const AHEAD_LIST: &str = "ardia-ahead-files.txt";
-const MAX_STAMP_BYTES: u64 = 256;
+const UNPACK_ARG: &str = "/prepare=1";
+const READY_LIST: &str = r"Ardia.update\ready\ardia-ready-files.txt";
 const UNPACK_DEADLINE: Duration = Duration::from_secs(5 * 60);
 const UNPACK_POLL: Duration = Duration::from_millis(250);
 
 static TRIED_BUILD: AtomicU64 = AtomicU64::new(0);
 
-pub fn unpack_args() -> Vec<&'static str> {
+fn unpack_args() -> Vec<&'static str> {
     INSTALLER_ARGS.into_iter().chain([UNPACK_ARG]).collect()
 }
 
@@ -24,18 +20,9 @@ fn stamp(install: &Install, offer: &Offer) -> String {
     format!("{} {}", offer.version, install.cpu.name())
 }
 
-fn first_line(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    BufReader::new(file.take(MAX_STAMP_BYTES))
-        .read_line(&mut line)
-        .ok()?;
-    Some(line.trim_end().to_owned())
-}
-
-pub fn unpacked(install: &Install, offer: &Offer) -> bool {
-    let list = install.folder.join(AHEAD_FOLDER).join(AHEAD_LIST);
-    first_line(&list).is_some_and(|line| line == stamp(install, offer))
+fn unpacked(install: &Install, offer: &Offer) -> bool {
+    std::fs::read_to_string(install.folder.join(READY_LIST))
+        .is_ok_and(|list| list.lines().next() == Some(stamp(install, offer).as_str()))
 }
 
 fn exits_within(child: &mut Child, deadline: Duration) -> bool {
@@ -60,18 +47,13 @@ fn unpack(install: &Install, ready: &Ready) -> Result<bool, Failure> {
     if !first_try(&TRIED_BUILD, ready.offer.build) {
         return Ok(false);
     }
-    let held = open_verified(ready)?;
-    let mut child = spawn_installer(
-        &held.run_path,
-        &unpack_args(),
-        true,
-        &AtomicBool::new(false),
-    )
-    .map_err(|error| launch_failure(&error))?;
+    let (folder, file, run_path) = open_verified(ready)?;
+    let mut child = spawn_installer(&run_path, &unpack_args(), true, &AtomicBool::new(false))
+        .map_err(|error| launch_failure(&error))?;
     if !exits_within(&mut child, UNPACK_DEADLINE) {
         log::warn!("[updater] the installer is still unpacking the update, so Ardia stops waiting");
     }
-    drop(held);
+    drop((folder, file));
     Ok(unpacked(install, &ready.offer))
 }
 
@@ -95,6 +77,7 @@ pub fn unpack_or_note(install: &Install, ready: &Ready) {
 mod tests {
     use super::*;
     use crate::windows_updates::this_cpu;
+    use std::path::Path;
 
     fn install_in(folder: &Path) -> Install {
         Install {
@@ -128,9 +111,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let install = install_in(folder.path());
         assert!(!unpacked(&install, &offer("0.2.52")));
-        let ahead = folder.path().join(AHEAD_FOLDER);
-        std::fs::create_dir(&ahead).unwrap();
-        let list = ahead.join(AHEAD_LIST);
+        let list = folder.path().join(READY_LIST);
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
         let cpu = this_cpu().name();
         std::fs::write(&list, format!("0.2.52 {cpu}\r\n10|chrome.dll\r\n")).unwrap();
         assert!(unpacked(&install, &offer("0.2.52")));
