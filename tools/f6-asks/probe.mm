@@ -20,7 +20,8 @@ static FILE* out;
 struct Group { int calls = 0; int asks = 0; std::vector<void*> stack; };
 static std::map<std::vector<void*>, Group> visible, other;
 static double Now() { return CFAbsoluteTimeGetCurrent(); }
-static std::vector<void*> Stack(int skip) { void* pc[96]; int n = backtrace(pc, 96); return {pc + std::min(skip, n), pc + n}; }
+static bool Mine(void* pc) { static const void* own = [] { Dl_info d; dladdr((void*)&Now, &d); return d.dli_fbase; }(); Dl_info d; return dladdr(pc, &d) && d.dli_fbase == own; }
+static std::vector<void*> Stack() { void* pc[96]; int n = backtrace(pc, 96), i = 0; while (i < n && Mine(pc[i])) i++; return std::vector<void*>(pc + i, pc + n); }
 static bool FromWindowServer(const std::vector<void*>& stack) {
   for (size_t i = 0; i < stack.size() && i < 10; i++) { Dl_info d; if (dladdr(stack[i], &d) && d.dli_fname && strstr(d.dli_fname, "SkyLight")) return true; }
   return false;
@@ -28,7 +29,7 @@ static bool FromWindowServer(const std::vector<void*>& stack) {
 static mach_msg_return_t Message(mach_msg_header_t* m, mach_msg_option_t o, mach_msg_size_t s, mach_msg_size_t r, mach_port_name_t n, mach_msg_timeout_t t, mach_port_name_t y) {
   if (armed && !busy && (o & MACH_SEND_MSG) && (o & MACH_RCV_MSG) && pthread_main_np()) {
     busy = true;
-    auto stack = Stack(2);
+    auto stack = Stack();
     if (FromWindowServer(stack)) {
       if (in_visible) in_visible++; else { auto& g = other[stack]; g.stack = stack; g.calls++; g.asks++; }
       if (late_ms) { waiting++; usleep(late_ms * 1000); waiting--; }
@@ -72,7 +73,7 @@ static void Round(const char* name, int ms, bool window, bool notice) { @autorel
     Print(name, "visibleFrame", visible); Print(name, "other", other); fflush(out); });
 } }
 static void* Run(void*) {
-  sleep(15);
+  sleep(getenv("PROBE_WAIT") ? atoi(getenv("PROBE_WAIT")) : 15);
   Round("idle", 0, false, false); Round("window-1", 0, true, false); Round("window-2", 0, true, false); Round("window-3", 0, true, false); Round("notice", 0, false, true); Round("window-late", 100, true, false);
   for (uint32_t i = 0; i < _dyld_image_count(); i++) {
     const char* path = _dyld_get_image_name(i); if (!strstr(path, ".app/")) continue;
@@ -88,7 +89,7 @@ __attribute__((constructor)) static void Init() {
   Method m = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame)); auto was = (NSRect(*)(id, SEL))method_getImplementation(m);
   method_setImplementation(m, imp_implementationWithBlock(^NSRect(id self) {
     if (!armed || !pthread_main_np() || in_visible) return was(self, @selector(visibleFrame));
-    busy = true; auto stack = Stack(2); busy = false;
+    busy = true; auto stack = Stack(); busy = false;
     in_visible = 1; NSRect r = was(self, @selector(visibleFrame)); int asks = in_visible - 1; in_visible = 0;
     auto& g = visible[stack]; g.stack = stack; g.calls++; g.asks += asks; last_ask = Now(); return r;
   }));
