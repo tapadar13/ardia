@@ -334,9 +334,18 @@ impl Tx<'_> {
         let mut handed_over = 0;
         let mut pins_heir: Option<PinsHeir> = None;
         if self.s.windows.contains_key(window) {
-            let back = crate::pin_share::return_shared_pages(self.s, window);
+            let (back, unplaced) = crate::pin_share::leave_shared_pages(self.s, window);
             self.out.changes.note_settled(self.s, &back);
             *self.s = back;
+            let entry = |page: &Arc<Tab>| ClosedTab {
+                group: None,
+                parents: Vec::new(),
+                ..self.closed_entry(page, None, false)
+            };
+            let entries: Vec<ClosedTab> = unplaced.iter().map(entry).collect();
+            if !entries.is_empty() {
+                self.closed_mut().push_tabs(entries);
+            }
             pins_heir = self.pins_heir(window);
             handed_over = self.hand_over_tabs(window);
         }
