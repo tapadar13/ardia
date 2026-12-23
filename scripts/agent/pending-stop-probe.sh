@@ -7,6 +7,10 @@ note() { echo "RESULT $*"; }
 build() { cargo test --locked -p ardia-app --test macos_harnesses --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/built.json"; }
 whole() { cargo test --locked -p ardia-app --test macos_harnesses -- webkit_native > "$out/$1.log" 2>&1; }
 sw_vers
+node --test scripts/gpui-invariants.test.mjs > "$out/invariants.log" 2>&1
+note "invariants: $(grep -E '^(ℹ|#) (pass|fail)' "$out/invariants.log" | tr '\n' ' ')"
+grep -E "^(✖|not ok)" "$out/invariants.log"
+note "kani inventory: $(node scripts/ci/kani.mjs check 2>&1 | tail -1)"
 build || { note "BUILD failed"; exit 1; }
 exe=$(python3 -I -c 'import json, sys
 for line in open(sys.argv[1]):
