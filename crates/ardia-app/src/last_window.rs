@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use ardia_state::{Action, BrowserState};
 use serde_json::{Map, Value, json};
 
@@ -92,8 +94,12 @@ impl AppCoordinator {
         {
             return;
         }
-        log::info!("the last window closed, so Ardia quits");
-        ardia_telemetry::counts::count(LAST_WINDOW_QUITS);
+        if self.last_window_quit_counted.swap(true, Ordering::AcqRel) {
+            log::info!("no window opened since the quit was cancelled, so Ardia quits again");
+        } else {
+            log::info!("the last window closed, so Ardia quits");
+            ardia_telemetry::counts::count(LAST_WINDOW_QUITS);
+        }
         self.request_quit();
     }
 

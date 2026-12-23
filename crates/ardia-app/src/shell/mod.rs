@@ -164,6 +164,9 @@ fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
         }
         crate::window_roles::restack_utilities(&coordinator, cx);
         if cx.windows().is_empty() {
+            coordinator
+                .last_window_quit_counted
+                .store(false, std::sync::atomic::Ordering::Release);
             coordinator.effect(ShellEffect::WindowsRanOut);
         }
     })

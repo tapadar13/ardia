@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{AppCoordinator, QuitAttempt, ShellEffect};
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+pub(crate) const CANCELLED_QUIT_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub(crate) mod saving;
 mod updates;
@@ -370,6 +371,27 @@ impl AppCoordinator {
         self.wake_lifecycle();
         self.resume_new_tab_wait_expiry();
         self.control_quit_cancelled();
+        self.check_for_windows_after_a_pause();
+    }
+
+    fn check_for_windows_after_a_pause(&self) {
+        if !self.shown_state().windows.is_empty() {
+            return;
+        }
+        let Some(executor) = self.background_executor.get() else {
+            return;
+        };
+        let pause = executor.timer(CANCELLED_QUIT_PAUSE);
+        let cancels = self.quit_cancels_applied.load(Ordering::Acquire);
+        let app = self.weak();
+        self.spawn(async move {
+            pause.await;
+            if let Some(app) = app.upgrade()
+                && app.quit_cancels_applied.load(Ordering::Acquire) == cancels
+            {
+                app.effect(ShellEffect::WindowsRanOut);
+            }
+        });
     }
 
     pub(crate) fn quit_cancelled_by_engine(&self) {

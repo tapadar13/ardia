@@ -416,6 +416,103 @@ fn the_last_window_quits_only_when_no_window_opened_before_the_check_ran(
 }
 
 #[gpui::test]
+fn a_last_window_quit_the_engine_cancels_is_asked_again_until_a_window_opens(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine};
+    use ardia_state::actions::Action;
+    use futures::task::LocalSpawnExt;
+
+    use crate::ShellEffect;
+    use crate::coordinator::quit::CANCELLED_QUIT_PAUSE;
+
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("w14592"),
+    ));
+    let mock = Arc::new(MockBrowserEngine::started());
+    let engine: Arc<dyn BrowserEngine> = mock.clone();
+    let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+    let _ = app.background_executor.set(cx.executor());
+    let mut pool = futures::executor::LocalPool::new();
+    let spawner = pool.spawner();
+    app.attach_spawner(move |task| spawner.spawn_local(task).unwrap());
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    shell.quits_with_last_window = true;
+    cx.update(|cx| super::watch_closed_windows(app.clone(), cx));
+
+    let mut quits_after = |cx: &mut gpui::TestAppContext, wait: Duration| {
+        cx.executor().advance_clock(wait);
+        cx.run_until_parked();
+        pool.run_until_stalled();
+        app.pump();
+        for effect in app.take_effects() {
+            if effect == ShellEffect::WindowsRanOut {
+                cx.update(|cx| shell.apply(effect, cx));
+            }
+        }
+        app.take_effects().contains(&ShellEffect::Quit)
+    };
+    let engine_cancels = || {
+        for event in [EngineEvent::WillShutDown, EngineEvent::QuitCancelled] {
+            mock.emit(event);
+            app.pump();
+        }
+        assert!(!app.is_shutting_down());
+    };
+    let open = |cx: &mut gpui::TestAppContext| -> gpui::AnyWindowHandle {
+        app.open_home_window_now(None);
+        cx.add_window(|_, _| gpui::Empty).into()
+    };
+    let close = |cx: &mut gpui::TestAppContext, shown: gpui::AnyWindowHandle| {
+        let window = app.store().snapshot().window_order[0].clone();
+        app.dispatch_quietly(Action::CloseWindow { window });
+        cx.update(|cx| shown.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+    };
+    let instant = Duration::from_millis(1);
+
+    let first = open(cx);
+    close(cx, first);
+    assert!(quits_after(cx, Duration::ZERO));
+    for _ in 0..2 {
+        engine_cancels();
+        assert!(
+            !quits_after(cx, CANCELLED_QUIT_PAUSE - instant),
+            "a host that refuses every quit must not be asked in a tight loop"
+        );
+        assert!(
+            quits_after(cx, instant),
+            "no window is left, so Ardia quits"
+        );
+    }
+
+    engine_cancels();
+    let second = open(cx);
+    assert!(
+        !quits_after(cx, CANCELLED_QUIT_PAUSE),
+        "a window opened during the pause keeps Ardia open"
+    );
+    engine_cancels();
+    assert!(
+        !quits_after(cx, CANCELLED_QUIT_PAUSE),
+        "staying on a page in an open window asks for nothing"
+    );
+    close(cx, second);
+    assert!(quits_after(cx, Duration::ZERO));
+
+    let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+    assert_eq!(
+        counts[crate::last_window::LAST_WINDOW_QUITS],
+        2,
+        "two last windows closed, however often each quit was asked again"
+    );
+}
+
+#[gpui::test]
 fn only_the_mac_shell_keeps_running_once_the_last_window_closes(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 
